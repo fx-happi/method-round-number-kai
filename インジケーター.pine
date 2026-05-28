@@ -1,0 +1,285 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+
+//@version=6
+indicator("Round Numbers", "Round Numbers", true, max_lines_count=500)
+
+// ========================================
+// Settings
+// ========================================
+g_session = "トレード時間外の背景色"
+session_bg_show    = input.bool(true,                           "表示",           group=g_session)
+session_start      = input.int(8,                               "開始時刻（時）", group=g_session, minval=0, maxval=23)
+session_end        = input.int(24,                              "終了時刻（時）", group=g_session, minval=1, maxval=24)
+session_bg_color   = input.color(color.new(color.gray, 80),    "背景色",         group=g_session)
+
+g_whole = "キリ番ライン (*.000)"
+whole_show    = input.bool(true,                        "表示",        group=g_whole)
+whole_color   = input.color(color.new(color.white, 30), "色",          group=g_whole)
+whole_style   = input.string("Solid",                   "線種",        group=g_whole, options=["Solid", "Dashed", "Dotted"])
+whole_width   = input.int(1,                            "線の太さ",    minval=1, maxval=4, group=g_whole)
+
+g_half = "半番ライン (*.500)"
+half_show     = input.bool(true,                        "表示",        group=g_half)
+half_color    = input.color(color.new(color.white, 50), "色",          group=g_half)
+half_style    = input.string("Solid",                   "線種",        group=g_half, options=["Solid", "Dashed", "Dotted"])
+half_width    = input.int(1,                            "線の太さ",    minval=1, maxval=4, group=g_half)
+
+g_whole_zone = "キリ番ゾーンライン (*.000 ±pips)"
+whole_zone_show  = input.bool(true,                    "表示",        group=g_whole_zone)
+whole_zone_pips  = input.float(7.0,                    "pips幅",      group=g_whole_zone, minval=0.1, step=0.5)
+whole_zone_color = input.color(color.new(#FFD700, 50), "色",          group=g_whole_zone)
+whole_zone_style = input.string("Solid",               "線種",        group=g_whole_zone, options=["Solid", "Dashed", "Dotted"])
+whole_zone_width = input.int(1,                        "線の太さ",    minval=1, maxval=4, group=g_whole_zone)
+
+g_half_zone = "半番ゾーンライン (*.500 ±pips)"
+half_zone_show   = input.bool(true,                    "表示",        group=g_half_zone)
+half_zone_pips   = input.float(7.0,                    "pips幅",      group=g_half_zone, minval=0.1, step=0.5)
+half_zone_color  = input.color(color.new(#FFD700, 65), "色",          group=g_half_zone)
+half_zone_style  = input.string("Dashed",              "線種",        group=g_half_zone, options=["Solid", "Dashed", "Dotted"])
+half_zone_width  = input.int(1,                        "線の太さ",    minval=1, maxval=4, group=g_half_zone)
+
+g_alert_zone = "アラートライン (±pips)"
+alert_zone_show    = input.bool(false, "ラインを表示",               group=g_alert_zone)
+alert_zone_pips    = input.float(10.0, "pips幅",                     group=g_alert_zone, minval=0.1, step=0.5)
+alert_whole_enable = input.bool(true,  "*.000 キリ番をアラート対象にする", group=g_alert_zone)
+alert_half_enable  = input.bool(true,  "*.500 半番をアラート対象にする",   group=g_alert_zone)
+alert_zone_color   = input.color(color.new(color.aqua, 50), "色",    group=g_alert_zone)
+alert_zone_style   = input.string("Dotted", "線種",                  group=g_alert_zone, options=["Solid", "Dashed", "Dotted"])
+alert_zone_width   = input.int(1, "線の太さ",                        minval=1, maxval=4, group=g_alert_zone)
+
+g_marker = "アラートマーカー（リプレイ確認用）"
+marker_show        = input.bool(true,                          "マーカーを表示",   group=g_marker)
+marker_whole_color = input.color(color.new(color.orange, 20), "*.000 マーカー色", group=g_marker)
+marker_half_color  = input.color(color.new(color.yellow, 20), "*.500 マーカー色", group=g_marker)
+
+g_label = "価格ラベル"
+label_show     = input.bool(false, "価格ラベルを表示", group=g_label)
+label_size_str = input.string("Small", "文字サイズ",  group=g_label, options=["Tiny", "Small", "Normal", "Large", "Huge"])
+
+g_range = "表示範囲"
+range_count = input.int(30, "上下に描画する本数", group=g_range, minval=5, maxval=60,
+     tooltip="現在値の上下何本分描画するか。増やすと広い価格帯をカバーできますが、上限500本に注意。")
+
+// ========================================
+// Helpers
+// ========================================
+f_style(s) =>
+    switch s
+        "Solid"  => line.style_solid
+        "Dashed" => line.style_dashed
+        "Dotted" => line.style_dotted
+        => line.style_solid
+
+f_size(s) =>
+    switch s
+        "Tiny"   => size.tiny
+        "Small"  => size.small
+        "Normal" => size.normal
+        "Large"  => size.large
+        "Huge"   => size.huge
+        => size.small
+
+// ========================================
+// Round Number Logic
+// ========================================
+pip_value  = close > 50 ? 0.01 : 0.0001
+whole_unit = 1.0
+half_unit  = 0.5
+
+// ========================================
+// Alert Logic
+//
+// アプローチ：close を pip 単位に丸めて
+// 「close がアラートライン価格に一致した瞬間」を検出する
+//
+// アラートライン = *.000 ± alert_zone_pips
+//                = N.000 + 10pips → N.100
+//                = N.000 - 10pips → N-1.900  (= (N-1).000 + 90pips)
+//
+// close を pip 単位に丸めた値が アラートライン価格と一致 かつ
+// 前のバーでは一致していなかった = 初めて到達したバー
+//
+// さらに方向フィルター：
+//   上側アラートライン(*.000 + 10pips) → 前バーより下から来た(下降) crossunder
+//   下側アラートライン(*.000 - 10pips) → 前バーより上から来た(上昇) crossover
+// ========================================
+a_offset = alert_zone_pips * pip_value
+w_offset = whole_zone_pips * pip_value
+h_offset = half_zone_pips  * pip_value
+
+// close を pip 単位に丸める（浮動小数点誤差対策）
+close_rounded = math.round(close / pip_value) * pip_value
+
+// *.000 アラートライン：close を整数単位で見て余りが alert_zone_pips pips のもの
+// *.000 + 10pips = X.100 → close_rounded を 1.0 で割った余りが 0.100 or 0.900
+w_remainder = math.round((close_rounded - math.floor(close_rounded / whole_unit) * whole_unit) / pip_value)
+// *.500 アラートライン：close を 0.5 単位で見て余りが alert_zone_pips pips のもの
+h_base      = math.floor(close_rounded / half_unit) * half_unit
+h_remainder = math.round((close_rounded - h_base) / pip_value)
+
+// キリ番から alert_zone_pips 離れているか
+int alert_pips_int = math.round(alert_zone_pips)
+// 上側：*.000 + N pips（例 N=10 → remainder == 10）
+// 下側：*.000 - N pips（例 N=10 → remainder == 100-10 = 90 → 1.000 単位内で言えば pip_count - N）
+int whole_pips_in_unit = math.round(whole_unit / pip_value)   // 100 (JPY)
+int half_pips_in_unit  = math.round(half_unit  / pip_value)   // 50  (JPY)
+
+// *.000 判定
+bool at_w_upper = w_remainder == alert_pips_int                          // +10pips 側
+bool at_w_lower = w_remainder == (whole_pips_in_unit - alert_pips_int)  // -10pips 側 (90pips)
+
+// *.500 判定（halfunit内で何pips目か）
+bool at_h_upper = h_remainder == alert_pips_int                         // +10pips 側
+bool at_h_lower = h_remainder == (half_pips_in_unit - alert_pips_int)   // -10pips 側 (40pips)
+
+// 方向フィルター（前バーより近づいてくる方向のみ）
+bool dir_down = close < close[1]   // 下降中 → 上側ラインに向かって降りてくる
+bool dir_up   = close > close[1]   // 上昇中 → 下側ラインに向かって上がってくる
+
+// *.000 クロス判定
+bool cross_w_upper = alert_whole_enable and at_w_upper and dir_down and not (at_w_upper[1])
+bool cross_w_lower = alert_whole_enable and at_w_lower and dir_up   and not (at_w_lower[1])
+
+// *.500 クロス判定
+bool cross_h_upper = alert_half_enable and at_h_upper and dir_down and not (at_h_upper[1])
+bool cross_h_lower = alert_half_enable and at_h_lower and dir_up   and not (at_h_lower[1])
+
+bool cross_w_any = cross_w_upper or cross_w_lower
+bool cross_h_any = cross_h_upper or cross_h_lower
+bool any_alert   = cross_w_any or cross_h_any
+
+// ========================================
+// Alert Conditions
+// ========================================
+alertcondition(cross_w_any, "*.000 アラートライン クロス",
+     "{{ticker}} キリ番(*.000)アラートラインを通過 price={{close}}")
+alertcondition(cross_h_any, "*.500 アラートライン クロス",
+     "{{ticker}} 半番(*.500)アラートラインを通過 price={{close}}")
+alertcondition(any_alert,   "アラートライン クロス（全て）",
+     "{{ticker}} キリ番/半番アラートライン通過 price={{close}}")
+
+// ========================================
+// Session Background（トレード時間外の背景色）
+// ========================================
+// 時刻を分単位で比較
+int current_hour = hour(time, "Asia/Tokyo")
+int session_start_min = session_start * 60
+int session_end_min   = session_end   * 60   // 24 → 1440 = 日をまたいで翌0時扱い
+int current_min       = current_hour  * 60 + minute(time, "Asia/Tokyo")
+
+bool in_session = session_end >= 24
+     ? current_min >= session_start_min
+     : (current_min >= session_start_min and current_min < session_end_min)
+
+bgcolor(session_bg_show and not in_session ? session_bg_color : na,
+     title="トレード時間外の背景色")
+
+// ========================================
+// Alert Markers（リプレイ確認用）
+// ▲ = 下側ラインに下から到達（上昇でキリ番に近づく）
+// ▼ = 上側ラインに上から到達（下降でキリ番に近づく）
+// ========================================
+bool show_w_up = marker_show and cross_w_lower
+bool show_w_dn = marker_show and cross_w_upper
+bool show_h_up = marker_show and cross_h_lower
+bool show_h_dn = marker_show and cross_h_upper
+
+plotshape(show_w_up, "*.000 下側到達 ▲（上昇）",
+     shape.triangleup,   location.belowbar, marker_whole_color, size=size.small)
+plotshape(show_w_dn, "*.000 上側到達 ▼（下降）",
+     shape.triangledown, location.abovebar, marker_whole_color, size=size.small)
+plotshape(show_h_up, "*.500 下側到達 ▲（上昇）",
+     shape.triangleup,   location.belowbar, marker_half_color,  size=size.small)
+plotshape(show_h_dn, "*.500 上側到達 ▼（下降）",
+     shape.triangledown, location.abovebar, marker_half_color,  size=size.small)
+
+// ========================================
+// Draw Lines (barstate.islast のみ)
+// ========================================
+if barstate.islast
+    base_whole = math.floor(close / whole_unit) * whole_unit
+
+    for i = -range_count to range_count
+        level_w = base_whole + i * whole_unit
+        level_h = base_whole + i * whole_unit + half_unit
+
+        // ---- キリ番ライン ----
+        if whole_show
+            line.new(bar_index - 1, level_w, bar_index, level_w,
+                 extend=extend.both, color=whole_color,
+                 style=f_style(whole_style), width=whole_width)
+            if label_show
+                label.new(bar_index, level_w,
+                     text=str.tostring(level_w, format.mintick),
+                     xloc=xloc.bar_index, yloc=yloc.price,
+                     color=color.new(color.black, 100), textcolor=whole_color,
+                     style=label.style_label_left, size=f_size(label_size_str))
+
+        // ---- キリ番ゾーンライン (±pips) ----
+        if whole_zone_show
+            line.new(bar_index - 1, level_w + w_offset, bar_index, level_w + w_offset,
+                 extend=extend.both, color=whole_zone_color,
+                 style=f_style(whole_zone_style), width=whole_zone_width)
+            line.new(bar_index - 1, level_w - w_offset, bar_index, level_w - w_offset,
+                 extend=extend.both, color=whole_zone_color,
+                 style=f_style(whole_zone_style), width=whole_zone_width)
+            if label_show
+                label.new(bar_index, level_w + w_offset,
+                     text=str.tostring(level_w + w_offset, format.mintick),
+                     xloc=xloc.bar_index, yloc=yloc.price,
+                     color=color.new(color.black, 100), textcolor=whole_zone_color,
+                     style=label.style_label_left, size=f_size(label_size_str))
+                label.new(bar_index, level_w - w_offset,
+                     text=str.tostring(level_w - w_offset, format.mintick),
+                     xloc=xloc.bar_index, yloc=yloc.price,
+                     color=color.new(color.black, 100), textcolor=whole_zone_color,
+                     style=label.style_label_left, size=f_size(label_size_str))
+
+        // ---- 半番ライン ----
+        if half_show
+            line.new(bar_index - 1, level_h, bar_index, level_h,
+                 extend=extend.both, color=half_color,
+                 style=f_style(half_style), width=half_width)
+            if label_show
+                label.new(bar_index, level_h,
+                     text=str.tostring(level_h, format.mintick),
+                     xloc=xloc.bar_index, yloc=yloc.price,
+                     color=color.new(color.black, 100), textcolor=half_color,
+                     style=label.style_label_left, size=f_size(label_size_str))
+
+        // ---- 半番ゾーンライン (±pips) ----
+        if half_zone_show
+            line.new(bar_index - 1, level_h + h_offset, bar_index, level_h + h_offset,
+                 extend=extend.both, color=half_zone_color,
+                 style=f_style(half_zone_style), width=half_zone_width)
+            line.new(bar_index - 1, level_h - h_offset, bar_index, level_h - h_offset,
+                 extend=extend.both, color=half_zone_color,
+                 style=f_style(half_zone_style), width=half_zone_width)
+            if label_show
+                label.new(bar_index, level_h + h_offset,
+                     text=str.tostring(level_h + h_offset, format.mintick),
+                     xloc=xloc.bar_index, yloc=yloc.price,
+                     color=color.new(color.black, 100), textcolor=half_zone_color,
+                     style=label.style_label_left, size=f_size(label_size_str))
+                label.new(bar_index, level_h - h_offset,
+                     text=str.tostring(level_h - h_offset, format.mintick),
+                     xloc=xloc.bar_index, yloc=yloc.price,
+                     color=color.new(color.black, 100), textcolor=half_zone_color,
+                     style=label.style_label_left, size=f_size(label_size_str))
+
+        // ---- アラートライン (±pips) ----
+        if alert_zone_show
+            if alert_whole_enable
+                line.new(bar_index - 1, level_w + a_offset, bar_index, level_w + a_offset,
+                     extend=extend.both, color=alert_zone_color,
+                     style=f_style(alert_zone_style), width=alert_zone_width)
+                line.new(bar_index - 1, level_w - a_offset, bar_index, level_w - a_offset,
+                     extend=extend.both, color=alert_zone_color,
+                     style=f_style(alert_zone_style), width=alert_zone_width)
+            if alert_half_enable
+                line.new(bar_index - 1, level_h + a_offset, bar_index, level_h + a_offset,
+                     extend=extend.both, color=alert_zone_color,
+                     style=f_style(alert_zone_style), width=alert_zone_width)
+                line.new(bar_index - 1, level_h - a_offset, bar_index, level_h - a_offset,
+                     extend=extend.both, color=alert_zone_color,
+                     style=f_style(alert_zone_style), width=alert_zone_width)

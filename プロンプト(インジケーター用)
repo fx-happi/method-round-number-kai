@@ -1,0 +1,180 @@
+# Round Numbers (改) インジケーター 完全仕様プロンプト
+
+---
+
+## 基本情報
+
+- TradingView / PineScript **v6**
+- `indicator("Round Numbers", "Round Numbers", true, max_lines_count=500)`
+- 対象：クロス円（JPYペア）を主とするが他通貨ペアにも対応
+- JPY判定：`close > 50` なら 1pip = 0.01、それ以外は 1pip = 0.0001
+
+---
+
+## 設定グループ（全て日本語・上から順に配置）
+
+### 1. トレード時間外の背景色 ← 一番上
+| 設定項目 | デフォルト |
+|---|---|
+| 表示 | ON |
+| 開始時刻（時） | 8（0〜23） |
+| 終了時刻（時） | 24（1〜24） |
+| 背景色 | グレー・透明度80 |
+
+### 2. キリ番ライン (*.000)
+| 設定項目 | デフォルト |
+|---|---|
+| 表示 | ON |
+| 色 | 白・透明度30 |
+| 線種 | Solid |
+| 線の太さ | 1 |
+
+### 3. 半番ライン (*.500)
+| 設定項目 | デフォルト |
+|---|---|
+| 表示 | ON |
+| 色 | 白・透明度50 |
+| 線種 | Solid |
+| 線の太さ | 1 |
+
+### 4. キリ番ゾーンライン (*.000 ±pips)
+| 設定項目 | デフォルト |
+|---|---|
+| 表示 | ON |
+| pips幅 | 7.0 |
+| 色 | #FFD700・透明度50 |
+| 線種 | Solid |
+| 線の太さ | 1 |
+
+### 5. 半番ゾーンライン (*.500 ±pips)
+| 設定項目 | デフォルト |
+|---|---|
+| 表示 | ON |
+| pips幅 | 7.0 |
+| 色 | #FFD700・透明度65 |
+| 線種 | Dashed |
+| 線の太さ | 1 |
+
+### 6. アラートライン (±pips)
+| 設定項目 | デフォルト |
+|---|---|
+| ラインを表示 | OFF |
+| pips幅 | 10.0 |
+| *.000 キリ番をアラート対象にする | ON |
+| *.500 半番をアラート対象にする | ON |
+| 色 | シアン・透明度50 |
+| 線種 | Dotted |
+| 線の太さ | 1 |
+
+### 7. アラートマーカー（リプレイ確認用）
+| 設定項目 | デフォルト |
+|---|---|
+| マーカーを表示 | ON |
+| *.000 マーカー色 | オレンジ・透明度20 |
+| *.500 マーカー色 | イエロー・透明度20 |
+
+### 8. 価格ラベル
+| 設定項目 | デフォルト |
+|---|---|
+| 価格ラベルを表示 | OFF |
+| 文字サイズ | Small |
+
+### 9. 表示範囲
+| 設定項目 | デフォルト |
+|---|---|
+| 上下に描画する本数 | 30（5〜60） |
+
+---
+
+## 描画ロジック
+
+### 時間外背景色
+```
+タイムゾーン：Asia/Tokyo
+hour() と minute() で現在時刻を分単位に変換して判定
+終了時刻が24の場合 → 開始時刻以降は全てセッション内として扱う
+セッション外のバーに bgcolor() で背景色を適用
+```
+
+### 水平線（barstate.islast のみ描画）
+```
+base_whole = math.floor(close / 1.0) * 1.0  // 現在値直下のキリ番
+for i = -range_count to range_count:
+    level_w = base_whole + i * 1.0           // *.000 ライン
+    level_h = base_whole + i * 1.0 + 0.5    // *.500 ライン
+
+    各ラインに line.new(extend=extend.both) で描画
+    ゾーンライン：level_w ± w_offset、level_h ± h_offset
+    アラートライン：level_w ± a_offset、level_h ± a_offset（表示ONの場合のみ）
+```
+
+---
+
+## アラートロジック
+
+### 設計思想
+- `floor/ceil` による動的基準は使わない（バーをまたぐ時に誤検知が発生するため）
+- **closeのpip余り（remainder）**で固定グリッドを判定する方式を採用
+
+### 実装
+```pine
+// closeをpip単位に丸める（浮動小数点誤差対策）
+close_rounded = math.round(close / pip_value) * pip_value
+
+// *.000 余り（0〜99 pips）
+w_remainder = math.round(
+    (close_rounded - math.floor(close_rounded / 1.0) * 1.0) / pip_value
+)
+
+// *.500 余り（0〜49 pips）
+h_base      = math.floor(close_rounded / 0.5) * 0.5
+h_remainder = math.round((close_rounded - h_base) / pip_value)
+
+// 定数
+whole_pips_in_unit = math.round(1.0 / pip_value)   // JPY=100
+half_pips_in_unit  = math.round(0.5 / pip_value)   // JPY=50
+alert_pips_int     = math.round(alert_zone_pips)   // 例=10
+```
+
+### 発火条件
+
+**キリ番 *.000**
+| ライン | remainder条件 | 方向条件 | マーカー |
+|---|---|---|---|
+| 上側（+10pips） | `w_remainder == 10` | `close < close[1]`（下降） | ▼ abovebar |
+| 下側（-10pips） | `w_remainder == 90` | `close > close[1]`（上昇） | ▲ belowbar |
+
+**半番 *.500**
+| ライン | remainder条件 | 方向条件 | マーカー |
+|---|---|---|---|
+| 上側（+10pips） | `h_remainder == 10` | `close < close[1]`（下降） | ▼ abovebar |
+| 下側（-10pips） | `h_remainder == 40` | `close > close[1]`（上昇） | ▲ belowbar |
+
+※ 90 = 100 - 10、40 = 50 - 10
+
+### 重要制約
+- キリ番本体（*.000）・半番本体（*.500）はアラート対象外
+- キリ番に**向かってくる方向のみ**発火（遠ざかる方向は無視）
+- 前バーで既に条件成立していた場合は発火しない（`not at_xxx[1]`）
+
+---
+
+## alertcondition（5種登録）
+```
+"*.000 アラートライン クロス"
+"*.500 アラートライン クロス"
+"アラートライン クロス（全て）"
+```
+メッセージ例：`"{{ticker}} キリ番(*.000)アラートラインを通過 price={{close}}"`
+
+---
+
+## PineScript v6 制約メモ
+
+| 制約 | 対処法 |
+|---|---|
+| `alertcondition` のメッセージは `const string` のみ | 変数・`str.tostring()` 連結は不可。`{{ticker}}` `{{close}}` 等のプレースホルダーは使用可 |
+| `plotshape` の `size` は `const string` のみ | 変数で渡せないため `size.small` 等を直接指定 |
+| `plotshape` はグローバルスコープ必須 | `if` ブロック内に書くと `CE10188` エラー |
+| `math.fmod` は v6 に存在しない | `floor` ベースの余り計算で代替 |
+| アラートはリプレイモードで発火しない | `plotshape` のマーカーで代替確認 |
